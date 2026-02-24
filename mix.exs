@@ -6,6 +6,7 @@ defmodule LruCache.MixProject do
       app: :lru_cache,
       version: "0.1.0",
       elixir: "~> 1.19",
+      elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps()
     ]
@@ -20,6 +21,9 @@ defmodule LruCache.MixProject do
   end
 
   # Run "mix help deps" to learn about dependencies.
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
+
   defp deps do
     [
       # {:dep_from_hexpm, "~> 0.3.0"},
