@@ -7,9 +7,16 @@ defmodule LruCache.Server do
   - Cache hit/miss routing via the configured `LruCache.Store`
   - Async upstream calls on cache miss via `Task.Supervisor`
   - In-flight request coalescing (prevents cache stampede)
+  - V4 fast-read path: ETS reads bypass the GenServer entirely
 
   When multiple concurrent callers request the same uncached key, only one
   upstream call is made. All callers receive the response once it arrives.
+
+  ## V4 Fast Path
+
+  When the store supports direct reads (e.g. `Store.EtsLruTtl`), `fetch/2`
+  reads from ETS in the caller's process. Cache hits never touch the GenServer.
+  LRU promotion is sent as an async cast. Only misses go through GenServer.
   """
 
   use GenServer
@@ -29,7 +36,16 @@ defmodule LruCache.Server do
 
   @spec fetch(GenServer.server(), term()) :: term()
   def fetch(server, request) do
-    GenServer.call(server, {:fetch, request})
+    key_hash = Hashable.hash(request)
+
+    case try_fast_read(server, key_hash) do
+      {:hit, response} ->
+        GenServer.cast(server, {:promote, key_hash})
+        response
+
+      :miss ->
+        GenServer.call(server, {:fetch, request})
+    end
   end
 
   # --- GenServer Callbacks ---
@@ -46,6 +62,11 @@ defmodule LruCache.Server do
         [] -> store_mod.new(cap)
         opts -> store_mod.new(cap, opts)
       end
+
+    # Register V4 fast-read config if the store supports direct reads
+    if function_exported?(store_mod, :read, 3) do
+      :ets.insert(:lru_cache_read_config, {self(), store_state.ets, store_state.now_fn})
+    end
 
     state = %__MODULE__{
       store_mod: store_mod,
@@ -112,7 +133,41 @@ defmodule LruCache.Server do
     end
   end
 
+  # Async LRU promotion from V4 fast-read path
+  @impl true
+  def handle_cast({:promote, key_hash}, state) do
+    new_store_state = state.store_mod.promote(state.store_state, key_hash)
+    {:noreply, %{state | store_state: new_store_state}}
+  end
+
+  @impl true
+  def terminate(_reason, _state) do
+    :ets.delete(:lru_cache_read_config, self())
+  rescue
+    ArgumentError -> :ok
+  end
+
   # --- Private ---
+
+  # Attempts a direct ETS read for V4 stores that support it.
+  # Returns {:hit, response} or :miss.
+  defp try_fast_read(server, key_hash) do
+    case :ets.whereis(:lru_cache_read_config) do
+      :undefined ->
+        :miss
+
+      table ->
+        case :ets.lookup(table, server) do
+          [{_, ets, now_fn}] ->
+            LruCache.Store.EtsLruTtl.read(ets, key_hash, now_fn)
+
+          [] ->
+            :miss
+        end
+    end
+  rescue
+    ArgumentError -> :miss
+  end
 
   defp handle_miss(state, key_hash, request, from) do
     case Map.fetch(state.in_flight, key_hash) do

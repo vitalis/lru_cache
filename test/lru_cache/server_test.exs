@@ -262,4 +262,111 @@ defmodule LruCache.ServerTest do
       assert Upstream.call_count(%Request{id: 2}) == 1
     end
   end
+
+  describe "with ETS LRU+TTL store (V4)" do
+    setup do
+      clock = :atomics.new(1, signed: true)
+      :atomics.put(clock, 1, 0)
+
+      response_fn = fn %Request{id: id} ->
+        %Response{request_id: id, data: "response_#{id}", ttl: 30}
+      end
+
+      start_upstream(response_fn)
+
+      {:ok, cache} =
+        LruCache.start_link(
+          upstream: Upstream,
+          store: LruCache.Store.EtsLruTtl,
+          cap: 3,
+          store_opts: [now_fn: fn -> :atomics.get(clock, 1) end]
+        )
+
+      %{cache: cache, clock: clock}
+    end
+
+    test "cache hit bypasses GenServer via fast ETS read", %{cache: cache} do
+      LruCache.fetch(cache, %Request{id: 1})
+      Upstream.reset()
+
+      response = LruCache.fetch(cache, %Request{id: 1})
+      assert %Response{request_id: 1} = response
+      assert Upstream.call_count(%Request{id: 1}) == 0
+    end
+
+    test "expired entry triggers upstream call", %{cache: cache, clock: clock} do
+      LruCache.fetch(cache, %Request{id: 1})
+      Upstream.reset()
+
+      :atomics.add(clock, 1, 30)
+
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 1
+    end
+
+    test "LRU promotion via async cast preserves eviction order", %{cache: cache} do
+      for id <- 1..3, do: LruCache.fetch(cache, %Request{id: id})
+
+      # Access entry 1 (triggers async promote cast)
+      LruCache.fetch(cache, %Request{id: 1})
+
+      # Give promote cast time to be processed
+      Process.sleep(10)
+
+      # Add entry 4 — should evict entry 2 (LRU), not entry 1
+      LruCache.fetch(cache, %Request{id: 4})
+
+      Upstream.reset()
+
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 0
+
+      LruCache.fetch(cache, %Request{id: 2})
+      assert Upstream.call_count(%Request{id: 2}) == 1
+    end
+
+    test "concurrent reads for same cached key don't bottleneck on GenServer", %{cache: cache} do
+      # Prime the cache
+      LruCache.fetch(cache, %Request{id: 1})
+      Upstream.reset()
+
+      tasks =
+        for _ <- 1..50 do
+          Task.async(fn -> LruCache.fetch(cache, %Request{id: 1}) end)
+        end
+
+      responses = Task.await_many(tasks, 5_000)
+
+      for response <- responses do
+        assert %Response{request_id: 1} = response
+      end
+
+      # All reads should have been served from ETS — zero upstream calls
+      assert Upstream.total_calls() == 0
+    end
+
+    test "concurrent misses still coalesce through GenServer", %{cache: cache} do
+      slow_fn = fn %Request{id: id} ->
+        Process.sleep(50)
+        %Response{request_id: id, data: "response_#{id}", ttl: 30}
+      end
+
+      start_upstream(slow_fn)
+
+      request = %Request{id: 99}
+
+      tasks =
+        for _ <- 1..10 do
+          Task.async(fn -> LruCache.fetch(cache, request) end)
+        end
+
+      responses = Task.await_many(tasks, 5_000)
+
+      for response <- responses do
+        assert %Response{request_id: 99} = response
+      end
+
+      assert Upstream.call_count(request) == 1
+    end
+  end
 end
