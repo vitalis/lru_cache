@@ -1,0 +1,6 @@
+# Development toolchain versions
+# Pin specific versions for reproducible builds across all environments
+[tools]
+erlang = "28.2"              # Required for Elixir 1.19.4
+elixir = "1.19.4-otp-28"     # Phoenix framework and application code
+pre-commit = "4.5.1"         # Git hooks for code quality checks

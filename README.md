@@ -1,21 +1,34 @@
 # LruCache
 
-**TODO: Add description**
+A progressive LRU + TTL cache implementation in Elixir, built as a technical exercise advancing through five versions (V0–V4).
 
-## Installation
+## Prerequisites
 
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `lru_cache` to your list of dependencies in `mix.exs`:
+This project uses [mise](https://mise.jdx.dev) to manage tool versions:
 
-```elixir
-def deps do
-  [
-    {:lru_cache, "~> 0.1.0"}
-  ]
-end
+```bash
+mise install
 ```
 
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/lru_cache>.
+This installs the pinned versions of Erlang and Elixir from `mise.toml`.
 
+## Quick Start
+
+```bash
+mix deps.get
+mix test
+```
+
+## Architecture
+
+See [docs/architecture.md](docs/architecture.md) for module diagrams, data flow sequences, and a complexity summary.
+
+## Versions
+
+| Version | Description                                                               | Store Module      |
+| ------- | ------------------------------------------------------------------------- | ----------------- |
+| V0      | Cache interface — `Hashable` protocol, `Upstream` and `Store` behaviours  | —                 |
+| V1      | Basic cache with capped capacity (last CAP requests including duplicates) | `Store.Capped`    |
+| V2      | LRU cache with distinct entries and recency promotion                     | `Store.LRU`       |
+| V3      | LRU + TTL — responses expire after a configurable TTL                     | `Store.LruTtl`    |
+| V4      | Near real-time O(1) reads via ETS, O(log n) eviction via `:gb_trees`      | `Store.EtsLruTtl` |
