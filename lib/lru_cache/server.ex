@@ -39,10 +39,17 @@ defmodule LruCache.Server do
     store_mod = Keyword.fetch!(opts, :store)
     upstream_mod = Keyword.fetch!(opts, :upstream)
     cap = Keyword.fetch!(opts, :cap)
+    store_opts = Keyword.get(opts, :store_opts, [])
+
+    store_state =
+      case store_opts do
+        [] -> store_mod.new(cap)
+        opts -> store_mod.new(cap, opts)
+      end
 
     state = %__MODULE__{
       store_mod: store_mod,
-      store_state: store_mod.new(cap),
+      store_state: store_state,
       upstream_mod: upstream_mod
     }
 

@@ -177,4 +177,89 @@ defmodule LruCache.ServerTest do
       end
     end
   end
+
+  describe "with LRU+TTL store" do
+    setup do
+      clock = :atomics.new(1, signed: true)
+      :atomics.put(clock, 1, 0)
+
+      response_fn = fn %Request{id: id} ->
+        %Response{request_id: id, data: "response_#{id}", ttl: 30}
+      end
+
+      start_upstream(response_fn)
+
+      {:ok, cache} =
+        LruCache.start_link(
+          upstream: Upstream,
+          store: LruCache.Store.LruTtl,
+          cap: 3,
+          store_opts: [now_fn: fn -> :atomics.get(clock, 1) end]
+        )
+
+      %{cache: cache, clock: clock}
+    end
+
+    test "cached entry is returned before TTL expires", %{cache: cache} do
+      LruCache.fetch(cache, %Request{id: 1})
+      Upstream.reset()
+
+      response = LruCache.fetch(cache, %Request{id: 1})
+      assert %Response{request_id: 1} = response
+      assert Upstream.call_count(%Request{id: 1}) == 0
+    end
+
+    test "expired entry triggers upstream call", %{cache: cache, clock: clock} do
+      LruCache.fetch(cache, %Request{id: 1})
+      Upstream.reset()
+
+      # Advance past TTL (30s)
+      :atomics.add(clock, 1, 30)
+
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 1
+    end
+
+    test "non-expired entries survive while expired ones are re-fetched", %{
+      cache: cache,
+      clock: clock
+    } do
+      # Fetch two entries at t=0 (both TTL=30, expire at t=30)
+      LruCache.fetch(cache, %Request{id: 1})
+      LruCache.fetch(cache, %Request{id: 2})
+      Upstream.reset()
+
+      # At t=29, both should be cached
+      :atomics.add(clock, 1, 29)
+      LruCache.fetch(cache, %Request{id: 1})
+      LruCache.fetch(cache, %Request{id: 2})
+      assert Upstream.total_calls() == 0
+
+      # At t=30, both expire
+      :atomics.add(clock, 1, 1)
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 1
+    end
+
+    test "LRU eviction still works with TTL", %{cache: cache} do
+      # Fill cache (cap=3)
+      for id <- 1..3, do: LruCache.fetch(cache, %Request{id: id})
+
+      # Access entry 1 (promote)
+      LruCache.fetch(cache, %Request{id: 1})
+
+      # Add entry 4 — should evict entry 2 (LRU)
+      LruCache.fetch(cache, %Request{id: 4})
+
+      Upstream.reset()
+
+      # Entry 1 should be cached
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 0
+
+      # Entry 2 should be evicted
+      LruCache.fetch(cache, %Request{id: 2})
+      assert Upstream.call_count(%Request{id: 2}) == 1
+    end
+  end
 end
