@@ -240,4 +240,20 @@ defmodule LruCache.Store.EtsLruTtlTest do
       assert %EtsLruTtl{size: 2} = state
     end
   end
+
+  describe "put on expired entry" do
+    test "re-inserts with new TTL" do
+      clock = new_clock()
+      state = new_store(3, clock)
+
+      state = EtsLruTtl.put(state, 1, response(1, 10))
+      advance(clock, 15)
+
+      # Entry 1 is expired but hasn't been cleaned up (no lookup)
+      new_resp = %Response{request_id: 1, data: "refreshed", ttl: 100}
+      state = EtsLruTtl.put(state, 1, new_resp)
+
+      assert {:hit, ^new_resp, _state} = EtsLruTtl.lookup(state, 1)
+    end
+  end
 end

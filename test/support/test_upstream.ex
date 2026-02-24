@@ -14,11 +14,13 @@ defmodule LruCache.Test.Upstream do
 
   @impl LruCache.Upstream
   def fetch(request) do
-    Agent.get_and_update(__MODULE__, fn %{response_fn: response_fn, call_counts: counts} = state ->
-      response = response_fn.(request)
-      new_counts = Map.update(counts, request, 1, &(&1 + 1))
-      {response, %{state | call_counts: new_counts}}
-    end)
+    response_fn =
+      Agent.get_and_update(__MODULE__, fn %{response_fn: response_fn, call_counts: counts} = state ->
+        new_counts = Map.update(counts, request, 1, &(&1 + 1))
+        {response_fn, %{state | call_counts: new_counts}}
+      end)
+
+    response_fn.(request)
   end
 
   @doc """

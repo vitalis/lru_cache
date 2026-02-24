@@ -189,5 +189,20 @@ defmodule LruCache.Store.LruTtlTest do
       advance(clock, 5)
       assert {:hit, ^new_resp, _state} = LruTtl.lookup(state, 1)
     end
+
+    test "put on expired entry re-inserts with new TTL" do
+      clock = new_clock()
+      state = new_store(3, clock)
+
+      state = LruTtl.put(state, 1, response(1, 10))
+      advance(clock, 15)
+
+      # Entry 1 is expired but hasn't been cleaned up yet (no lookup)
+      # Put should update it in place
+      new_resp = %Response{request_id: 1, data: "refreshed", ttl: 100}
+      state = LruTtl.put(state, 1, new_resp)
+
+      assert {:hit, ^new_resp, _state} = LruTtl.lookup(state, 1)
+    end
   end
 end

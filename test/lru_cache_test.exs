@@ -27,6 +27,37 @@ defmodule LruCacheTest do
     end
   end
 
+  describe "Hashable Any fallback" do
+    test "hashes arbitrary structs via phash2" do
+      hash = Hashable.hash(%URI{path: "/test"})
+      assert is_integer(hash) and hash >= 0
+    end
+
+    test "hashes non-struct terms" do
+      assert is_integer(Hashable.hash(:an_atom))
+      assert is_integer(Hashable.hash({:a, :tuple}))
+      assert is_integer(Hashable.hash([1, 2, 3]))
+    end
+
+    test "is consistent for the same value" do
+      value = %{key: "value"}
+      assert Hashable.hash(value) == Hashable.hash(value)
+    end
+  end
+
+  describe "TTL protocol" do
+    test "returns TTL from response struct" do
+      response = %Response{request_id: 1, data: "test", ttl: 42}
+      assert LruCache.TTL.ttl(response) == 42
+    end
+
+    test "Any fallback raises Protocol.UndefinedError for unsupported types" do
+      assert_raise Protocol.UndefinedError, ~r/LruCache.TTL protocol must be implemented/, fn ->
+        LruCache.TTL.ttl(%URI{path: "/test"})
+      end
+    end
+  end
+
   describe "Test.Upstream" do
     setup do
       response_fn = fn %Request{id: id} ->

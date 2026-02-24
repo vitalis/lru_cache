@@ -369,4 +369,85 @@ defmodule LruCache.ServerTest do
       assert Upstream.call_count(request) == 1
     end
   end
+
+  describe "upstream failure" do
+    @tag :capture_log
+    test "crashed upstream returns error to caller", %{cache: cache} do
+      failing_fn = fn _request -> raise "upstream exploded" end
+      start_upstream(failing_fn)
+
+      result = LruCache.fetch(cache, %Request{id: 1})
+
+      assert {:error, {:upstream_failure, {%RuntimeError{message: "upstream exploded"}, _stack}}} =
+               result
+    end
+
+    @tag :capture_log
+    test "crashed upstream returns error to all coalesced callers" do
+      failing_fn = fn _request ->
+        Process.sleep(50)
+        raise "upstream exploded"
+      end
+
+      start_upstream(failing_fn)
+
+      {:ok, cache} =
+        LruCache.start_link(
+          upstream: Upstream,
+          store: LruCache.Store.Capped,
+          cap: 3
+        )
+
+      request = %Request{id: 99}
+
+      tasks =
+        for _ <- 1..5 do
+          Task.async(fn -> LruCache.fetch(cache, request) end)
+        end
+
+      results = Task.await_many(tasks, 5_000)
+
+      for result <- results do
+        assert {:error, {:upstream_failure, _reason}} = result
+      end
+
+      # Only one upstream call despite 5 callers
+      assert Upstream.call_count(request) == 1
+    end
+
+    @tag :capture_log
+    test "cache remains functional after upstream failure", %{cache: cache} do
+      # First: fail
+      failing_fn = fn _request -> raise "temporary failure" end
+      start_upstream(failing_fn)
+      {:error, _} = LruCache.fetch(cache, %Request{id: 1})
+
+      # Second: recover with working upstream
+      start_upstream()
+      response = LruCache.fetch(cache, %Request{id: 1})
+      assert %Response{request_id: 1} = response
+    end
+  end
+
+  describe "server lifecycle" do
+    test "V4 server deregisters from read config on stop" do
+      clock = :atomics.new(1, signed: true)
+
+      {:ok, cache} =
+        LruCache.start_link(
+          upstream: Upstream,
+          store: LruCache.Store.EtsLruTtl,
+          cap: 3,
+          store_opts: [now_fn: fn -> :atomics.get(clock, 1) end]
+        )
+
+      # Verify registered
+      assert [{^cache, _ets, _now_fn}] = :ets.lookup(:lru_cache_read_config, cache)
+
+      GenServer.stop(cache)
+
+      # Verify deregistered
+      assert [] = :ets.lookup(:lru_cache_read_config, cache)
+    end
+  end
 end
