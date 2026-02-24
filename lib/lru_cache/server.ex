@@ -171,7 +171,7 @@ defmodule LruCache.Server do
 
   defp handle_miss(state, key_hash, request, from) do
     case Map.fetch(state.in_flight, key_hash) do
-      {:ok, {waiters, request}} ->
+      {:ok, {waiters, _request}} ->
         # Same key already in-flight — join the wait list
         new_in_flight = Map.put(state.in_flight, key_hash, {[from | waiters], request})
         {:noreply, %{state | in_flight: new_in_flight}}
