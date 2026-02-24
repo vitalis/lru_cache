@@ -125,4 +125,56 @@ defmodule LruCache.ServerTest do
       assert Upstream.total_calls() == 10
     end
   end
+
+  describe "with LRU store" do
+    setup do
+      start_upstream()
+
+      {:ok, cache} =
+        LruCache.start_link(
+          upstream: Upstream,
+          store: LruCache.Store.LRU,
+          cap: 3
+        )
+
+      %{cache: cache}
+    end
+
+    test "accessed entry survives eviction over unaccessed", %{cache: cache} do
+      # Fill cache (cap=3)
+      for id <- 1..3, do: LruCache.fetch(cache, %Request{id: id})
+
+      # Access entry 1 (promotes to most recent)
+      LruCache.fetch(cache, %Request{id: 1})
+
+      # Add entry 4 — should evict entry 2 (LRU), not entry 1
+      LruCache.fetch(cache, %Request{id: 4})
+
+      Upstream.reset()
+
+      # Entry 1 should be a cache hit (no upstream call)
+      LruCache.fetch(cache, %Request{id: 1})
+      assert Upstream.call_count(%Request{id: 1}) == 0
+
+      # Entry 2 should be a cache miss (upstream call needed)
+      LruCache.fetch(cache, %Request{id: 2})
+      assert Upstream.call_count(%Request{id: 2}) == 1
+    end
+
+    test "duplicate requests don't evict other entries", %{cache: cache} do
+      # Fill cache (cap=3)
+      for id <- 1..3, do: LruCache.fetch(cache, %Request{id: id})
+
+      # Repeated access to entry 1 should NOT evict anything
+      for _ <- 1..5, do: LruCache.fetch(cache, %Request{id: 1})
+
+      Upstream.reset()
+
+      # All 3 original entries should still be cached
+      for id <- 1..3 do
+        LruCache.fetch(cache, %Request{id: id})
+        assert Upstream.call_count(%Request{id: id}) == 0
+      end
+    end
+  end
 end
